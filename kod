@@ -1,0 +1,449 @@
+
+library(vcd)
+library(cluster)
+library(clusterSim)
+library(clValid)
+library(nomclust)
+library(ggplot2)
+library(ggrepel)
+library(gridExtra)
+library(dplyr)
+library(tidyr)
+library(tidyverse)
+library(corrplot)
+library(psych)
+library(factoextra)
+library(FactoMineR)
+library(lsr)
+library(broom)
+
+
+df<- read.csv("C:/Users/Admin/Desktop/Advertising_dataset_with_character_target.csv")
+# -----------------------------
+# Data preparation
+# -----------------------------
+#
+str(df)
+# 
+colSums(is.na(df))
+# 
+df[duplicated(df), ]
+
+# -----------------------------
+# 
+# -----------------------------
+df$ROI_Category<- NULL
+df$ad_id <- NULL
+df$cost_per_click <- NULL
+# 
+df$click_through_rate.1 <- NULL
+df$conversion_rate.1 <- NULL
+df$timestamp<- NULL
+
+#--------------------------------------------------------------------------------------------------------------------
+################################################ Descriptive data analysis ###############################################
+#--------------------------------------------------------------------------------------------------------------------
+# Descriptive analysis num
+# -----------------------------
+num_features <- c(
+  "conversion_rate", "click_through_rate" 
+)
+df_num <- df [, num_features]
+summary(df_num)
+
+# -----------------------------
+# Descriptive analysis categorical
+# -----------------------------
+categorical_features <- c(
+  "age_group", "gender", "location", "content_type",
+  "ad_topic", "ad_target_audience", "device_type", "engagement_level"
+)
+
+df_cat <- df[, categorical_features]
+df_cat[] <- lapply(df_cat, as.factor)
+categorical <- names(df)[sapply(df, function(x) is.factor(x) | is.character(x))]
+desc_table <- data.frame()
+for (v in categorical) {
+  tab <- df %>%
+    group_by(.data[[v]]) %>%
+    summarise(percent = round(100 * n() / nrow(df), 1)) %>%
+    mutate(variable = v) %>%
+    select(variable, category = .data[[v]], percent)
+  
+  desc_table <- rbind(desc_table, tab)
+}
+desc_table
+# -----------------------------
+# Charts
+# -----------------------------
+plot_list <- lapply(categorical_features, function(var) {
+  
+  df %>%
+    count(.data[[var]]) %>%
+    ggplot(aes(x = .data[[var]], y = n, fill = .data[[var]])) +
+    geom_bar(stat = "identity") +
+    labs(title = paste("Rozdělení podle faktoru:", var),
+         x = var,
+         y = "Počet pozorování") +
+    theme_minimal(base_size = 13) +
+    theme(legend.position = "none",
+          axis.text.x = element_text(angle = 30, hjust = 1))
+})
+
+grid.arrange(grobs = plot_list, ncol = 2)
+
+#--------------------------------------------------------------------------------------------------------------------
+################################################# PivotTables #################################################
+#--------------------------------------------------------------------------------------------------------------------
+
+# -----------------------------
+# Categorical with metrics
+# -----------------------------
+categ <- c(
+  "age_group", "gender", "location", "content_type",
+  "ad_topic", "ad_target_audience", "device_type",
+  "engagement_level", "click_through_rate", "conversion_rate"
+)
+
+df_categ <- df[,categ] %>% 
+  mutate(across(everything(), as.factor))
+# -----------------------------
+# Cramer V
+# -----------------------------
+cramers_v_pair <- function(x, y) {
+  tbl <- table(x, y)
+  result <- assocstats(tbl)$cramer
+  return(result)
+}
+# -----------------------------
+# Matrix
+# -----------------------------
+vars <- names(df_categ)
+n <- length(vars)
+
+cramer_matrix <- matrix(NA, nrow = n, ncol = n,
+                        dimnames = list(vars, vars))
+
+for (i in 1:n) {
+  for (j in 1:n) {
+    cramer_matrix[i, j] <- cramers_v_pair(df_categ[[i]], df_categ[[j]])
+  }
+}
+# -----------------------------
+# Table
+# -----------------------------
+cramer_tidy <- as.data.frame(cramer_matrix) %>%
+  mutate(var1 = rownames(.)) %>%
+  pivot_longer(-var1, names_to = "var2", values_to = "cramers_v")
+#--------------------------------------------------------------------------------------------------------------------
+################################################# Correlation analysis #################################################
+#--------------------------------------------------------------------------------------------------------------------
+
+# -----------------------------
+# Pearson correlation coefficient
+# -----------------------------
+
+num_vars <- df[, c("click_through_rate", "conversion_rate")]
+cor_matrix <- cor(num_vars, use = "complete.obs")
+corrplot(cor_matrix, method = "color", addCoef.col = "black")
+
+
+#--------------------------------------------------------------------------------------------------------------------
+################################################# Cluster analysis ################################################# 
+#--------------------------------------------------------------------------------------------------------------------
+
+# Adding binary parameters to campaign success CTR a Conversion Rate
+# -----------------------------
+df$CTR_success <- ifelse(df$click_through_rate >  0.05, 1, 0)
+df$Conversion_success <- ifelse(df$conversion_rate > 0.03, 1, 0)
+df$engagement_success <- ifelse(df$engagement_level == "Ignored", 0, 1 )
+
+table(df$CTR_success)
+table(df$Conversion_success)
+table(df$engagement_success)
+
+binary_vars <- names(df)[sapply(df, function(x) {
+  is.numeric(x) && all(x %in% c(0, 1), na.rm = TRUE)
+})]
+# -----------------------------
+#df1 = categorical + CTR_success
+df1 <- cbind(df_cat, CTR_success = df$CTR_success)
+df1[] <- lapply(df1, as.factor)
+# -----------------------------
+#df3 = categorical + Conversion_success+ engagement
+df3 <- cbind(df_cat, df$Conversion_success ,Success = df$Conversion_success*df$engagement_success )
+df3[] <- lapply(df3, as.factor)
+# -----------------------------
+# Measure SM
+# -----------------------------
+SM1<- nomclust(df1,measure="sm", method= "average", clu.high = 3, eval= TRUE,
+                prox=100, var.weights = NULL)
+SM3<- nomclust(df3,measure="sm", method= "average", clu.high = 3, eval= TRUE,
+               prox=100, var.weights = NULL)
+
+# -----------------------------
+# Dendograms 
+# -----------------------------
+eval.plot(SM1, criteria = 'PSFE',main = 'SM measure')
+eval.plot(SM3, criteria = 'PSFE',main = 'SM measure')
+
+dend.plot(SM1, claster=3,main = "SM measure")
+dend.plot(SM3, claster=3,main = "SM measure")
+
+# -----------------------------
+# For each cluster describe the distribution of variables
+# -----------------------------
+clusters_df1 <- cutree(SM1$dend, k = 3)
+clusters_df3 <- cutree(SM3$dend, k = 3)
+
+describe_clusters <- function(df, clusters) {
+  df$cluster <- as.factor(clusters)
+
+  for (cl in levels(df$cluster)) {
+    cat("\n============================\n")
+    cat("Cluster", cl, "\n")
+    cat("============================\n")
+    
+    df_cl <- df[df$cluster == cl, ]
+    
+    for (var in names(df_cl)[names(df_cl) != "cluster"]) {
+      cat("\nVariable:", var, "\n")
+      print(round(prop.table(table(df_cl[[var]])) * 100, 1))
+    }
+  }
+}
+describe_clusters(df1, clusters_df1)
+describe_clusters(df3, clusters_df3)
+# -----------------------------
+# Tables: cluster description
+# -----------------------------
+
+make_cluster_tables <- function(df, clusters) {
+  df$cluster <- as.factor(clusters)
+  
+  vars <- setdiff(names(df), "cluster")
+  
+  tables <- list()
+  
+  for (v in vars) {
+    tab <- df %>%
+      group_by(cluster, .data[[v]]) %>%
+      summarise(n = n(), .groups = "drop") %>%
+      group_by(cluster) %>%
+      mutate(p = round(100 * n / sum(n), 1)) %>%
+      select(cluster, category = .data[[v]], p) %>%
+      pivot_wider(names_from = cluster, values_from = p)
+    
+    tables[[v]] <- tab
+  }
+  
+  return(tables)
+}
+tables_df1 <- make_cluster_tables(df1, clusters_df1)
+tables_df3 <- make_cluster_tables(df3, clusters_df3)
+
+
+#--------------------------------------------------------------------------------------------------------------------
+################################################# MCA ################################################# 
+#--------------------------------------------------------------------------------------------------------------------
+
+# CTR
+# -----------------------------
+df$CTR=ifelse(df$click_through_rate>0.05,"CTR_success","CTR_fail")
+df$success=ifelse(df$Conversion_success*df$engagement_success==1 ,"Success","Fail")
+
+df_nom=subset(df,select=c("age_group","gender","location",
+                          "content_type", "ad_topic", "ad_target_audience",
+                          "device_type", "engagement_level", # "view_time",
+                          "CTR"))
+
+df_nom = data.frame(lapply(df_nom, factor))
+
+mca1 = MCA(df_nom, quali.sup = 9, graph = FALSE) 
+summary(mca1)
+
+active_vars = df_nom[, -9] 
+cats = sapply(active_vars, nlevels)
+
+mca1_vars_df = data.frame( 
+  mca1$var$coord,
+  Variable = rep(names(cats), cats),
+  Category = rownames(mca1$var$coord)
+)
+
+
+mca1_vars_df = mca1_vars_df %>%   
+  mutate(contrib = mca1$var$contrib[, 1] + mca1$var$contrib[, 2]) 
+
+ctr_df = data.frame( 
+  mca1$quali.sup$coord,
+  Variable = "CTR",
+  Category = rownames(mca1$quali.sup$coord),
+  contrib = NA
+)
+
+mca1_vars_df_plot = bind_rows(mca1_vars_df,ctr_df) 
+
+ggplot(mca1_vars_df_plot, aes(x = Dim.1, y = Dim.2)) +
+  
+  geom_hline(yintercept = 0, colour = "gray75", linewidth = 0.4) +
+  geom_vline(xintercept = 0, colour = "gray75", linewidth = 0.4) +
+  
+  geom_point(
+    aes(colour = Variable),
+    size = 3,
+    alpha = 0.9
+  ) +
+  
+  geom_label_repel(
+    aes(label = Category, colour = Variable),
+    fill = "white",
+    size = 4,
+    box.padding = 0.6,
+    point.padding = 0.5,
+    max.overlaps = Inf,
+    segment.color = "gray55",
+    segment.linewidth = 0.3,
+    show.legend = FALSE
+  ) +
+  
+  labs(
+    title = "",
+    x = "Dimenze 1",
+    y = "Dimenze 2",
+    colour = "Proměnná"
+  ) +
+  
+  theme_minimal(base_size = 14) +
+  
+  theme(
+    plot.title = element_text(face = "bold", hjust = 0.5),
+    panel.grid.minor = element_blank(),
+    legend.title = element_text(face = "bold"),
+    legend.position = "right"
+  )
+
+# -----------------------------
+# CRxEngagement 
+# -----------------------------
+df_nom=subset(df,select=c("age_group","gender","location",
+                          "content_type", "ad_topic", "ad_target_audience",
+                          "device_type", "engagement_success",
+                          "Conversion_success","success"))
+
+df_nom = data.frame(lapply(df_nom, factor))
+
+mca2 = MCA(df_nom, quali.sup = 9, graph = FALSE) 
+
+active_vars = df_nom[, -9] 
+cats = sapply(active_vars, nlevels)
+
+mca2_vars_df = data.frame( 
+  mca2$var$coord,
+  Variable = rep(names(cats), cats),
+  Category = rownames(mca2$var$coord)
+)
+
+
+mca2_vars_df = mca2_vars_df %>%   
+  mutate(contrib = mca2$var$contrib[, 1] + mca2$var$contrib[, 2]) 
+
+cr_df = data.frame( #pridame CR
+  mca2$quali.sup$coord,
+  Variable = "CR",
+  Category = rownames(mca2$quali.sup$coord),
+  contrib = NA
+)
+
+mca2_vars_df_plot = bind_rows(mca2_vars_df,cr_df) 
+
+ggplot(mca2_vars_df_plot, aes(x = Dim.1, y = Dim.2)) +
+  
+  geom_hline(yintercept = 0, colour = "gray75", linewidth = 0.4) +
+  geom_vline(xintercept = 0, colour = "gray75", linewidth = 0.4) +
+  
+  geom_point(
+    aes(colour = Variable),
+    size = 3,
+    alpha = 0.9
+  ) +
+  
+  geom_label_repel(
+    aes(label = Category, colour = Variable),
+    fill = "white",
+    size = 4,
+    box.padding = 0.6,
+    point.padding = 0.5,
+    max.overlaps = Inf,
+    segment.color = "gray55",
+    segment.linewidth = 0.3,
+    show.legend = FALSE
+  ) +
+  
+  labs(
+    title = "",
+    x = "Dimenze 1",
+    y = "Dimenze 2",
+    colour = "Proměnná"
+  ) +
+  
+  theme_minimal(base_size = 14) +
+  
+  theme(
+    plot.title = element_text(face = "bold", hjust = 0.5),
+    panel.grid.minor = element_blank(),
+    legend.title = element_text(face = "bold"),
+    legend.position = "right"
+  )
+
+#--------------------------------------------------------------------------------------------------------------------
+################################################# Logistical regression ################################################# 
+#--------------------------------------------------------------------------------------------------------------------
+# CTR
+# -----------------------------
+model_ctr <- glm(
+  CTR_success ~ age_group + gender + location +
+    content_type + ad_topic + ad_target_audience +
+    device_type + engagement_level,
+  data = df1,
+  family = binomial(link = "logit")
+)
+
+summary(model_ctr)
+# -----------------------------
+# odds ratios
+# -----------------------------
+exp(coef(model_ctr))
+# -----------------------------
+# Intervals OR
+# -----------------------------
+exp(confint(model_ctr))
+
+# -----------------------------
+##### CR x engagement level
+# -----------------------------
+model_cr <- glm(
+  Success ~ age_group + gender + location +
+    content_type + ad_topic + ad_target_audience +
+    device_type,
+  data = df3,
+  family = binomial(link = "logit")
+)
+
+summary(model_cr)
+# -----------------------------
+# odds ratios
+# -----------------------------
+exp(coef(model_cr))
+# -----------------------------
+# Intervals OR
+# -----------------------------
+exp(confint(model_cr))
+
+# -----------------------------
+
+tidy_ctr <- tidy(model_ctr, exponentiate = TRUE, conf.int = TRUE)
+tidy_cr  <- tidy(model_cr, exponentiate = TRUE, conf.int = TRUE)
+
+tidy_ctr
+tidy_cr
